@@ -155,3 +155,84 @@ Shell commands are limited to 30 seconds. Try a simpler command or break it into
 - **Tool registry**: Maps tool names to Python functions
 - **REPL loop**: Handles user input and displays agent responses
 - **Ollama integration**: Uses the Ollama API for LLM inference with tool-calling capability
+
+## What if you want to switch LLM?
+
+The project is currently hardcoded to Ollama + Llama 3.2. There are two files to update when switching providers.
+
+### 1. Change the model/import in `agent.py`
+
+Replace the Ollama import and model name at the top:
+
+```python
+# Before (Ollama)
+import ollama
+MODEL = "llama3.2:latest"
+
+# After (e.g. Anthropic Claude)
+import anthropic
+MODEL = "claude-sonnet-4-6"
+client = anthropic.Anthropic()
+```
+
+### 2. Replace the `ollama.chat()` call
+
+The call appears in two places — `Agent.chat()` in `agent.py` and `_run_agent()` in `app.py`. Each provider returns a differently shaped response object, so the unpacking logic needs to change too.
+
+**Ollama (current):**
+```python
+response = ollama.chat(model=MODEL, messages=history, tools=TOOLS)
+m = response.message
+content = m.content
+tool_calls = m.tool_calls          # list of objects with .function.name / .function.arguments
+```
+
+**Anthropic Claude:**
+```python
+response = client.messages.create(
+    model=MODEL,
+    system=SYSTEM_PROMPT,
+    messages=history,              # must NOT include the system message
+    tools=TOOLS,                   # schema uses "input_schema" instead of "parameters"
+    max_tokens=4096,
+)
+# unpack content blocks
+for block in response.content:
+    if block.type == "tool_use":
+        name, args = block.name, block.input
+    elif block.type == "text":
+        content = block.text
+```
+
+**OpenAI (or compatible):**
+```python
+from openai import OpenAI
+client = OpenAI()
+
+response = client.chat.completions.create(
+    model="gpt-4o",
+    messages=history,
+    tools=TOOLS,                   # same format as Ollama — no changes needed
+)
+m = response.choices[0].message
+content = m.content
+tool_calls = m.tool_calls          # list of objects with .function.name / .function.arguments
+```
+
+### What does NOT need to change
+
+- The tool-execution loop (`TOOL_REGISTRY`, calling functions, appending results to history)
+- The SSE streaming logic in `app.py`
+- The `TOOLS` schema — unless switching to Anthropic, which uses `input_schema` instead of `parameters`
+
+### Tip: isolate the provider behind a wrapper
+
+To make future switches easier, wrap the LLM call in a single function:
+
+```python
+def llm_chat(messages: list[dict]) -> tuple[str, list]:
+    """Returns (text_content, tool_calls) normalized for any provider."""
+    ...
+```
+
+That way `Agent.chat()` and `_run_agent()` never need to change again.

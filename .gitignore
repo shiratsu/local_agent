@@ -49,6 +49,9 @@ Thumbs.db
 .ollama/
 ollama_cache/
 
+# Local SQLite database
+conversations.db
+
 # Logs
 *.log
 logs/

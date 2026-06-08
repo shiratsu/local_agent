@@ -10,7 +10,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 import ollama
-from agent import MODEL, SYSTEM_PROMPT, TOOL_REGISTRY, TOOLS
+from agent import MODEL, SYSTEM_PROMPT, TOOL_REGISTRY, TOOLS, llm_chat
 
 app = FastAPI()
 
@@ -97,29 +97,21 @@ def _run_agent(msg: str, q: asyncio.Queue, loop: asyncio.AbstractEventLoop, mode
 
     try:
         while True:
-            response = ollama.chat(model=model, messages=history, tools=TOOLS)
-            m = response.message
-
-            turn: dict = {"role": "assistant", "content": m.content or ""}
-            if m.tool_calls:
-                turn["tool_calls"] = [
-                    {"function": {"name": tc.function.name, "arguments": tc.function.arguments}}
-                    for tc in m.tool_calls
-                ]
+            turn = llm_chat(model, history)
             history.append(turn)
             _persist(turn)
 
-            if not m.tool_calls:
-                put({"type": "done", "reply": m.content or ""})
+            if not turn.get("tool_calls"):
+                put({"type": "done", "reply": turn["content"]})
                 break
 
-            for tc in m.tool_calls:
-                name = tc.function.name
-                args = tc.function.arguments or {}
+            for tc in turn["tool_calls"]:
+                name = tc["function"]["name"]
+                args = json.loads(tc["function"]["arguments"] or "{}")
                 put({"type": "tool_start", "name": name, "args": args})
                 fn = TOOL_REGISTRY.get(name)
                 result = fn(**args) if fn else f"Unknown tool: {name}"
-                tool_msg: dict = {"role": "tool", "content": str(result)}
+                tool_msg: dict = {"role": "tool", "tool_call_id": tc["id"], "content": str(result)}
                 history.append(tool_msg)
                 _persist(tool_msg)
                 put({"type": "tool_result", "name": name, "result": str(result)})
@@ -175,11 +167,24 @@ async def get_history() -> dict:
     return {"messages": [m for m in history if m["role"] != "system"]}
 
 
+GROQ_MODELS = [
+    "llama-3.3-70b-versatile",
+    "llama-3.1-8b-instant",
+    "llama3-70b-8192",
+    "llama3-8b-8192",
+    "mixtral-8x7b-32768",
+    "gemma2-9b-it",
+]
+
 @app.get("/api/models")
 async def list_models() -> dict:
-    result = ollama.list()
-    names = [m.model for m in result.models]
-    return {"models": names, "current": current_model}
+    models = list(GROQ_MODELS)
+    try:
+        result = ollama.list()
+        models += [m.model for m in result.models]
+    except Exception:
+        pass  # Ollama not running — skip silently
+    return {"models": models, "current": current_model}
 
 
 @app.post("/api/model")

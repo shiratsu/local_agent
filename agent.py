@@ -4,8 +4,69 @@ import subprocess
 from datetime import datetime
 
 import ollama
+from dotenv import load_dotenv
+from groq import Groq
 
-MODEL = "llama3.2:latest"
+load_dotenv()
+
+MODEL = "llama-3.3-70b-versatile"
+groq_client = Groq(api_key=os.environ["GROQ_API_KEY"])
+
+
+def _is_ollama(model: str) -> bool:
+    return ":" in model
+
+
+def _prepare_for_ollama(messages: list[dict]) -> list[dict]:
+    """Convert normalized history to Ollama-compatible format."""
+    out = []
+    for m in messages:
+        if m["role"] == "tool":
+            out.append({"role": "tool", "content": m["content"]})
+        elif m["role"] == "assistant" and "tool_calls" in m:
+            out.append({
+                "role": "assistant",
+                "content": m.get("content", ""),
+                "tool_calls": [
+                    {"function": {"name": tc["function"]["name"],
+                                  "arguments": json.loads(tc["function"]["arguments"])}}
+                    for tc in m["tool_calls"]
+                ],
+            })
+        else:
+            out.append(m)
+    return out
+
+
+def llm_chat(model: str, messages: list[dict]) -> dict:
+    """Call the right provider and return a normalized assistant turn dict.
+
+    Normalized tool_calls format:
+      [{"id": str, "type": "function", "function": {"name": str, "arguments": str (JSON)}}]
+    """
+    if _is_ollama(model):
+        response = ollama.chat(model=model, messages=_prepare_for_ollama(messages), tools=TOOLS)
+        m = response.message
+        turn: dict = {"role": "assistant", "content": m.content or ""}
+        if m.tool_calls:
+            turn["tool_calls"] = [
+                {"id": f"ollama_{i}", "type": "function",
+                 "function": {"name": tc.function.name,
+                              "arguments": json.dumps(tc.function.arguments or {})}}
+                for i, tc in enumerate(m.tool_calls)
+            ]
+        return turn
+    else:
+        response = groq_client.chat.completions.create(model=model, messages=messages, tools=TOOLS)
+        m = response.choices[0].message
+        turn = {"role": "assistant", "content": m.content or ""}
+        if m.tool_calls:
+            turn["tool_calls"] = [
+                {"id": tc.id, "type": "function",
+                 "function": {"name": tc.function.name, "arguments": tc.function.arguments}}
+                for tc in m.tool_calls
+            ]
+        return turn
 
 SYSTEM_PROMPT = (
     "You are a helpful local AI assistant with access to tools. "
@@ -147,38 +208,19 @@ class Agent:
         self.history.append({"role": "user", "content": user_message})
 
         while True:
-            response = ollama.chat(
-                model=self.model,
-                messages=self.history,
-                tools=TOOLS,
-            )
-            msg = response.message
+            turn = llm_chat(self.model, self.history)
+            self.history.append(turn)
 
-            # Store assistant turn (convert to plain dict for consistency)
-            assistant_turn: dict = {"role": "assistant", "content": msg.content or ""}
-            if msg.tool_calls:
-                assistant_turn["tool_calls"] = [
-                    {
-                        "function": {
-                            "name": tc.function.name,
-                            "arguments": tc.function.arguments,
-                        }
-                    }
-                    for tc in msg.tool_calls
-                ]
-            self.history.append(assistant_turn)
+            if not turn.get("tool_calls"):
+                return turn["content"]
 
-            if not msg.tool_calls:
-                return msg.content or ""
-
-            # Execute each requested tool
-            for tc in msg.tool_calls:
-                name = tc.function.name
-                args = tc.function.arguments or {}
+            for tc in turn["tool_calls"]:
+                name = tc["function"]["name"]
+                args = json.loads(tc["function"]["arguments"] or "{}")
                 print(f"  \033[36m[tool]\033[0m {name}({json.dumps(args, ensure_ascii=False)})")
                 fn = TOOL_REGISTRY.get(name)
                 result = fn(**args) if fn else f"Unknown tool: {name}"
-                self.history.append({"role": "tool", "content": str(result)})
+                self.history.append({"role": "tool", "tool_call_id": tc["id"], "content": str(result)})
 
     def clear(self):
         system = self.history[0] if self.history and self.history[0]["role"] == "system" else None

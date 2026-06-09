@@ -236,12 +236,67 @@
     .reply-text { white-space: pre-wrap; word-break: break-word; }
     .reply-text.error { color: #f87171; }
 
+    #file-previews {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      padding: 8px 20px 0;
+      background: var(--surface);
+      border-top: 1px solid var(--border);
+      flex-shrink: 0;
+    }
+    .fp-chip {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      background: var(--surface2);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 4px 8px;
+      font-size: 12px;
+      max-width: 200px;
+    }
+    .fp-chip img { width: 22px; height: 22px; object-fit: cover; border-radius: 3px; }
+    .fp-chip .fp-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
+    .fp-chip .fp-remove { cursor: pointer; color: var(--text-dim); margin-left: 2px; flex-shrink: 0; }
+    .fp-chip .fp-remove:hover { color: var(--text); }
+
     #input-area {
       padding: 14px 20px;
       background: var(--surface);
       border-top: 1px solid var(--border);
       display: flex; gap: 8px;
       flex-shrink: 0;
+    }
+    #attach-btn {
+      background: var(--surface2);
+      border: 1px solid var(--border);
+      color: var(--text-dim);
+      padding: 10px 11px;
+      border-radius: 8px;
+      cursor: pointer;
+      font-size: 16px;
+      line-height: 1;
+      transition: border-color 0.15s;
+      flex-shrink: 0;
+    }
+    #attach-btn:hover { border-color: #444; color: var(--text); }
+    .msg-image {
+      max-width: 220px;
+      max-height: 160px;
+      object-fit: contain;
+      border-radius: 6px;
+      display: block;
+      margin-bottom: 6px;
+    }
+    .msg-file {
+      font-size: 12px;
+      color: var(--text-dim);
+      background: rgba(255,255,255,0.05);
+      border-radius: 4px;
+      padding: 3px 8px;
+      margin-bottom: 5px;
+      display: inline-block;
     }
     #input {
       flex: 1;
@@ -296,7 +351,10 @@
           <p>Ask me anything — I can use tools to help you.</p>
         </div>
       </div>
+      <div id="file-previews" style="display:none"></div>
       <div id="input-area">
+        <input id="file-input" type="file" multiple style="display:none" />
+        <button id="attach-btn" title="Attach file">📎</button>
         <input id="input" type="text" placeholder="Type a message… (Enter to send)" autocomplete="off" />
         <button id="send-btn">Send</button>
       </div>
@@ -312,6 +370,7 @@
     const convList   = document.getElementById('conv-list');
     let busy = false;
     let activeConvId = null;
+    let pendingFiles = [];
 
     /* ── Utilities ── */
     function esc(s) {
@@ -387,11 +446,20 @@
         </div>`;
     }
 
-    function addUserMsg(text) {
+    function addUserMsg(text, files = []) {
       hideEmpty();
       const el = document.createElement('div');
       el.className = 'message user';
-      el.innerHTML = `<div class="avatar">👤</div><div class="bubble">${esc(text)}</div>`;
+      let extra = '';
+      for (const f of files) {
+        if (f.type === 'image') {
+          extra += `<img class="msg-image" src="data:${f.mime};base64,${f.data}" alt="${esc(f.name)}" />`;
+        } else {
+          extra += `<div class="msg-file">📄 ${esc(f.name)}</div>`;
+        }
+      }
+      const textHtml = text ? `<div>${esc(text)}</div>` : '';
+      el.innerHTML = `<div class="avatar">👤</div><div class="bubble">${extra}${textHtml}</div>`;
       msgs.appendChild(el);
       scrollDown();
     }
@@ -468,15 +536,65 @@
       scrollDown();
     }
 
+    /* ── File handling ── */
+    function processFile(file) {
+      return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        if (file.type.startsWith('image/')) {
+          reader.onload = () => {
+            const b64 = reader.result.split(',')[1];
+            resolve({ name: file.name, type: 'image', mime: file.type, data: b64 });
+          };
+          reader.readAsDataURL(file);
+        } else {
+          reader.onload = () => resolve({ name: file.name, type: 'text', mime: file.type || 'text/plain', content: reader.result });
+          reader.readAsText(file);
+        }
+        reader.onerror = reject;
+      });
+    }
+
+    function renderFilePreviews() {
+      const fp = document.getElementById('file-previews');
+      if (pendingFiles.length === 0) { fp.style.display = 'none'; fp.innerHTML = ''; return; }
+      fp.style.display = 'flex';
+      fp.innerHTML = '';
+      pendingFiles.forEach((f, i) => {
+        const chip = document.createElement('div');
+        chip.className = 'fp-chip';
+        const thumb = f.type === 'image'
+          ? `<img src="data:${f.mime};base64,${f.data}" alt="" />`
+          : `<span>📄</span>`;
+        chip.innerHTML = `${thumb}<span class="fp-name" title="${esc(f.name)}">${esc(f.name)}</span><span class="fp-remove" data-i="${i}">✕</span>`;
+        chip.querySelector('.fp-remove').addEventListener('click', () => { pendingFiles.splice(i, 1); renderFilePreviews(); });
+        fp.appendChild(chip);
+      });
+    }
+
+    document.getElementById('file-input').addEventListener('change', async (e) => {
+      for (const file of e.target.files) {
+        try { pendingFiles.push(await processFile(file)); } catch (_) {}
+      }
+      e.target.value = '';
+      renderFilePreviews();
+    });
+
+    document.getElementById('attach-btn').addEventListener('click', () => {
+      document.getElementById('file-input').click();
+    });
+
     /* ── Send ── */
     async function send() {
       const text = input.value.trim();
-      if (!text || busy) return;
+      if ((!text && pendingFiles.length === 0) || busy) return;
       busy = true;
       sendBtn.disabled = true;
       input.value = '';
 
-      addUserMsg(text);
+      const filesToSend = pendingFiles.splice(0);
+      renderFilePreviews();
+
+      addUserMsg(text, filesToSend);
       const bubble = createAgentBubble();
       const pending = [];
 
@@ -484,7 +602,7 @@
         const res = await fetch('/api/chat', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ message: text }),
+          body: JSON.stringify({ message: text, files: filesToSend }),
         });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
 

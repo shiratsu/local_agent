@@ -10,7 +10,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 import ollama
-from agent import MODEL, SYSTEM_PROMPT, TOOL_REGISTRY, TOOLS, llm_chat
+from agent import MODEL, SYSTEM_PROMPT, TOOL_REGISTRY, TOOLS, llm_chat, _is_ollama
 
 app = FastAPI()
 
@@ -62,11 +62,15 @@ def _load_history(con: sqlite3.Connection, conv_id: int) -> list[dict]:
 
 
 def _persist(msg: dict) -> None:
+    content = msg.get("content", "")
+    if isinstance(content, list):
+        # Multimodal: store only text parts
+        content = " ".join(p.get("text", "") for p in content if isinstance(p, dict) and p.get("type") == "text")
     tc = json.dumps(msg["tool_calls"]) if "tool_calls" in msg else None
     with _db_lock:
         _db.execute(
             "INSERT INTO messages (conversation_id, role, content, tool_calls) VALUES (?, ?, ?, ?)",
-            (_conv_id, msg["role"], msg.get("content", ""), tc),
+            (_conv_id, msg["role"], content or "", tc),
         )
         _db.commit()
 
@@ -77,6 +81,7 @@ history: list[dict] = _load_history(_db, _conv_id)
 
 class ChatRequest(BaseModel):
     message: str
+    files: list[dict] = []
 
 
 class ModelRequest(BaseModel):
@@ -87,8 +92,30 @@ class SwitchRequest(BaseModel):
     id: int
 
 
-def _run_agent(msg: str, q: asyncio.Queue, loop: asyncio.AbstractEventLoop, model: str) -> None:
-    user_msg: dict = {"role": "user", "content": msg}
+def _run_agent(msg: str, files: list[dict], q: asyncio.Queue, loop: asyncio.AbstractEventLoop, model: str) -> None:
+    if files:
+        text_parts = [msg] if msg else []
+        image_files = [f for f in files if f.get("type") == "image"]
+        text_files = [f for f in files if f.get("type") == "text"]
+
+        for f in text_files:
+            ext = f["name"].rsplit(".", 1)[-1] if "." in f["name"] else ""
+            text_parts.append(f"\n\n[File: {f['name']}]\n```{ext}\n{f['content']}\n```")
+
+        full_text = "".join(text_parts) or "(no message)"
+
+        if image_files and not _is_ollama(model):
+            content: list | str = [{"type": "text", "text": full_text}]
+            for img in image_files:
+                content.append({"type": "image_url", "image_url": {"url": f"data:{img['mime']};base64,{img['data']}"}})
+            user_msg: dict = {"role": "user", "content": content}
+        elif image_files and _is_ollama(model):
+            user_msg = {"role": "user", "content": full_text, "images": [img["data"] for img in image_files]}
+        else:
+            user_msg = {"role": "user", "content": full_text}
+    else:
+        user_msg = {"role": "user", "content": msg}
+
     history.append(user_msg)
     _persist(user_msg)
 
@@ -126,7 +153,7 @@ def _run_agent(msg: str, q: asyncio.Queue, loop: asyncio.AbstractEventLoop, mode
 async def chat(req: ChatRequest) -> StreamingResponse:
     loop = asyncio.get_event_loop()
     q: asyncio.Queue = asyncio.Queue()
-    threading.Thread(target=_run_agent, args=(req.message, q, loop, current_model), daemon=True).start()
+    threading.Thread(target=_run_agent, args=(req.message, req.files, q, loop, current_model), daemon=True).start()
 
     async def stream():
         while True:

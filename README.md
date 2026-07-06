@@ -11,20 +11,30 @@ A local AI assistant with access to tools for file operations, shell commands, a
 
 ## Installation
 
-1. Install dependencies:
+1. Create and activate a virtual environment (recommended):
+```bash
+python3 -m venv venv
+source venv/bin/activate        # on Windows: venv\Scripts\activate
+```
+
+Your shell prompt should now be prefixed with `(venv)`. To leave the environment later, run `deactivate`.
+
+2. Install dependencies:
 ```bash
 pip install -r requirements.txt
 ```
 
-2. Make sure Ollama is running:
+3. Make sure Ollama is running:
 ```bash
 ollama serve
 ```
 
-3. Pull the Llama 3.2 model (if not already pulled):
+4. Pull the Llama 3.2 model (if not already pulled):
 ```bash
 ollama pull llama3.2:latest
 ```
+
+> **Note:** The `venv/` directory is already git-ignored, so it won't be committed. Remember to activate the environment (`source venv/bin/activate`) in each new shell session before running the app.
 
 ## Running the Agent
 

@@ -653,6 +653,9 @@
 
     sendBtn.addEventListener('click', send);
     input.addEventListener('keydown', e => {
+      // Ignore Enter while an IME (e.g. Japanese) is still composing, so
+      // confirming a kanji conversion doesn't prematurely send the message.
+      if (e.isComposing || e.keyCode === 229) return;
       if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); }
     });
 

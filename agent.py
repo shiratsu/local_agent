@@ -9,8 +9,28 @@ from groq import Groq
 
 load_dotenv()
 
-MODEL = "llama-3.3-70b-versatile"
-groq_client = Groq(api_key=os.environ["GROQ_API_KEY"])
+# Default to a local Ollama model so the agent runs fully local with no API key.
+# Override with the AGENT_MODEL env var (or a .env entry) to use a different
+# Ollama model or a Groq model. Groq models (names without a ":") require
+# GROQ_API_KEY; see _get_groq_client().
+DEFAULT_MODEL = "llama3.2:latest"
+MODEL = os.environ.get("AGENT_MODEL", DEFAULT_MODEL)
+
+_groq_client: Groq | None = None
+
+
+def _get_groq_client() -> Groq:
+    """Lazily create the Groq client so local (Ollama) runs need no API key."""
+    global _groq_client
+    if _groq_client is None:
+        api_key = os.environ.get("GROQ_API_KEY")
+        if not api_key:
+            raise RuntimeError(
+                "GROQ_API_KEY is not set. Set it in a .env file to use Groq models, "
+                "or select a local Ollama model (e.g. 'llama3.2:latest')."
+            )
+        _groq_client = Groq(api_key=api_key)
+    return _groq_client
 
 
 def _is_ollama(model: str) -> bool:
@@ -57,7 +77,7 @@ def llm_chat(model: str, messages: list[dict]) -> dict:
             ]
         return turn
     else:
-        response = groq_client.chat.completions.create(model=model, messages=messages, tools=TOOLS)
+        response = _get_groq_client().chat.completions.create(model=model, messages=messages, tools=TOOLS)
         m = response.choices[0].message
         turn = {"role": "assistant", "content": m.content or ""}
         if m.tool_calls:
@@ -233,8 +253,8 @@ def main():
 
     # Initialize the agent and start the REPL loop
     agent = Agent()
-    print(f"Local AI Agent  (model: {MODEL})")
-    print("Commands: 'clear' = reset history, 'exit'/'quit' = stop\n")
+    print(f"Local AI Agent  (model: {agent.model})")
+    print("Commands: 'model <name>' = switch model, 'clear' = reset history, 'exit'/'quit' = stop\n")
 
     while True:
         try:
@@ -252,6 +272,14 @@ def main():
         if user_input.lower() == "clear":
             agent.clear()
             print("Conversation cleared.\n")
+            continue
+        if user_input.lower().startswith("model"):
+            parts = user_input.split(maxsplit=1)
+            if len(parts) == 2:
+                agent.model = parts[1].strip()
+                print(f"Model switched to: {agent.model}\n")
+            else:
+                print(f"Current model: {agent.model}\n")
             continue
 
         try:
